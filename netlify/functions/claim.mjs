@@ -54,7 +54,7 @@ export default async (req) => {
       return jsonResponse({ error: "Number already claimed" }, 409);
     }
 
-    return jsonResponse({ firstName, claimedAt }, 200);
+    return jsonResponse({ name: rawName, firstName, claimedAt }, 200);
   } catch (err) {
     return jsonResponse(
       { error: err?.message || "Failed to claim number" },

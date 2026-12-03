@@ -60,7 +60,7 @@ export default async function handler(req, res) {
       return sendJson(res, 409, { error: "Number already claimed" });
     }
 
-    return sendJson(res, 200, { firstName, claimedAt });
+    return sendJson(res, 200, { name: rawName, firstName, claimedAt });
   } catch (err) {
     const status = err?.status || 500;
     return sendJson(res, status, {

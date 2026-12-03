@@ -250,8 +250,13 @@
     progressFillEl.style.width = `${pct}%`;
   }
 
+  function getEntryDisplayName(entry) {
+    return entry?.name || entry?.firstName || "";
+  }
+
   function updateBallCell(num, animate = false) {
     const entry = entries[String(num)];
+    const displayName = getEntryDisplayName(entry);
     let record = ballCells.get(num);
 
     if (!record) {
@@ -283,7 +288,7 @@
       btn.style.animation = "none";
     }
 
-    const nextStateKey = entry ? `taken:${entry.firstName}` : "free";
+    const nextStateKey = entry ? `taken:${displayName}` : "free";
     if (record.stateKey === nextStateKey && !animate) {
       return;
     }
@@ -294,11 +299,11 @@
       btn.disabled = true;
       btn.setAttribute(
         "aria-label",
-        `Number ${num}, taken by ${entry.firstName}`
+        `Number ${num}, taken by ${displayName}`
       );
       caption.className = "ball-caption";
       caption.removeAttribute("aria-hidden");
-      caption.textContent = entry.firstName;
+      caption.textContent = displayName;
     } else {
       btn.className = "ball-btn lotto-ball-picked";
       btn.disabled = false;
@@ -436,6 +441,7 @@
 
     setSubmitting(true);
 
+    let fullName = validated.name;
     let firstName = validated.name.split(" ")[0];
     let claimedAt = new Date().toISOString();
 
@@ -463,6 +469,7 @@
         hasRemoteBackend = true;
         startLiveSync();
         const data = await res.json();
+        fullName = data.name || fullName;
         firstName = data.firstName || firstName;
         claimedAt = data.claimedAt || claimedAt;
       } else if (res.status === 400) {
@@ -487,6 +494,7 @@
     }
 
     entries[key] = {
+      name: fullName,
       firstName,
       claimedAt,
     };
@@ -494,7 +502,7 @@
     renderBoard(false);
     setSubmitting(false);
 
-    paymentHeading.textContent = `Number ${numberToClaim} is yours, ${firstName}!`;
+    paymentHeading.textContent = `Number ${numberToClaim} is yours, ${fullName}!`;
     paymentBallBadge.textContent = String(numberToClaim);
     stepClaimEl.classList.add("hidden");
     stepPaymentEl.classList.remove("hidden");

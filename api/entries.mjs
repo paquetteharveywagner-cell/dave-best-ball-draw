@@ -26,6 +26,7 @@ export default async function handler(req, res) {
         const data = typeof value === "string" ? JSON.parse(value) : value;
         if (data && typeof data === "object") {
           entries[num] = {
+            name: data.name || data.firstName,
             firstName: data.firstName,
             claimedAt: data.claimedAt,
           };

@@ -19,6 +19,7 @@ export default async (req) => {
         if (!data || typeof data !== "object") return;
         const num = blob.key.slice("ball-".length);
         entries[num] = {
+          name: data.name || data.firstName,
           firstName: data.firstName,
           claimedAt: data.claimedAt,
         };
