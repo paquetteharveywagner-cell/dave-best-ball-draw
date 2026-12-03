@@ -1,7 +1,17 @@
 (() => {
   const TOTAL_NUMBERS = 45;
   const STORAGE_KEY = "raceys_bonus_ball_entries_v1";
+  const RESET_AT_KEY = "raceys_bonus_ball_reset_at_v1";
+  const THEME_STORAGE_KEY = "raceys_bonus_ball_theme_v1";
+  const SYNC_INTERVAL_MS = 8000;
+  const THEMES = ["green", "red", "purple"];
+  const THEME_META_COLORS = {
+    green: "#0f3b2a",
+    red: "#4a1216",
+    purple: "#2d1647",
+  };
 
+  const themeColorMeta = document.getElementById("theme-color-meta");
   const ballGrid = document.getElementById("ball-grid");
   const soldCountEl = document.getElementById("sold-count");
   const remainingCountEl = document.getElementById("remaining-count");
@@ -38,7 +48,49 @@
 
   let selectedNumber = null;
   let isSubmitting = false;
+  let isSyncing = false;
+  let hasRemoteBackend = false;
+  let isInitialSyncDone = false;
+  let syncIntervalId = null;
+  let lastResetAt = loadLocalResetAt();
   let entries = loadLocalEntries();
+  let currentTheme = loadTheme();
+  const ballCells = new Map();
+
+  function loadTheme() {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      return THEMES.includes(saved) ? saved : "green";
+    } catch {
+      return "green";
+    }
+  }
+
+  function applyTheme(theme) {
+    currentTheme = THEMES.includes(theme) ? theme : "green";
+    if (currentTheme === "green") {
+      document.documentElement.removeAttribute("data-theme");
+    } else {
+      document.documentElement.setAttribute("data-theme", currentTheme);
+    }
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute(
+        "content",
+        THEME_META_COLORS[currentTheme] || THEME_META_COLORS.green
+      );
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, currentTheme);
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  }
+
+  function cycleTheme() {
+    const idx = THEMES.indexOf(currentTheme);
+    const nextTheme = THEMES[(idx + 1) % THEMES.length];
+    applyTheme(nextTheme);
+  }
 
   function loadLocalEntries() {
     try {
@@ -59,18 +111,117 @@
     }
   }
 
+  function loadLocalResetAt() {
+    try {
+      return localStorage.getItem(RESET_AT_KEY) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveLocalResetAt(value) {
+    try {
+      if (value) {
+        localStorage.setItem(RESET_AT_KEY, value);
+      } else {
+        localStorage.removeItem(RESET_AT_KEY);
+      }
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  }
+
+  function parseServerPayload(payload) {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return null;
+    }
+    if (
+      "entries" in payload &&
+      payload.entries &&
+      typeof payload.entries === "object" &&
+      !Array.isArray(payload.entries)
+    ) {
+      return {
+        entries: payload.entries,
+        resetAt:
+          typeof payload.resetAt === "string" ? payload.resetAt : null,
+      };
+    }
+    return { entries: payload, resetAt: null };
+  }
+
+  function startLiveSync() {
+    if (syncIntervalId !== null) return;
+    syncIntervalId = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        syncFromServer(false);
+      }
+    }, SYNC_INTERVAL_MS);
+  }
+
   async function syncFromServer(animate = false) {
+    if (isSyncing) return;
+    isSyncing = true;
     try {
       const res = await fetch("/api/entries", { cache: "no-store" });
       if (!res.ok) return;
-      const serverEntries = await res.json();
-      if (serverEntries && typeof serverEntries === "object") {
-        entries = serverEntries;
-        saveLocalEntries(entries);
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) return;
+      const parsed = parseServerPayload(await res.json());
+      if (!parsed) return;
+
+      hasRemoteBackend = true;
+      startLiveSync();
+
+      const { entries: serverEntries, resetAt: serverResetAt } = parsed;
+      const boardWasReset =
+        isInitialSyncDone &&
+        Boolean(serverResetAt) &&
+        serverResetAt !== lastResetAt;
+
+      let nextEntries;
+      if (!isInitialSyncDone || boardWasReset) {
+        nextEntries = serverEntries;
+      } else {
+        // Never unpick an already-picked ball unless the logo refresh button triggered a reset
+        nextEntries = { ...entries, ...serverEntries };
+      }
+
+      isInitialSyncDone = true;
+      if (serverResetAt) {
+        lastResetAt = serverResetAt;
+        saveLocalResetAt(lastResetAt);
+      }
+
+      const changed =
+        JSON.stringify(nextEntries) !== JSON.stringify(entries);
+      entries = nextEntries;
+      saveLocalEntries(entries);
+
+      if (boardWasReset) {
+        if (!modalBackdrop.classList.contains("hidden")) {
+          closeModal();
+        }
+        renderBoard(true);
+        showToast("Board refreshed — all 45 numbers are free.");
+      } else if (changed) {
         renderBoard(animate);
+        if (
+          selectedNumber !== null &&
+          entries[String(selectedNumber)] &&
+          !stepClaimEl.classList.contains("hidden")
+        ) {
+          const takenNum = selectedNumber;
+          closeModal();
+          showToast(
+            `Sorry, number ${takenNum} was just taken. Please pick another.`
+          );
+        }
       }
     } catch {
       // Fall back silently to localStorage when served statically
+    } finally {
+      isSyncing = false;
     }
   }
 
@@ -99,47 +250,73 @@
     progressFillEl.style.width = `${pct}%`;
   }
 
-  function renderBoard(animate = false) {
-    ballGrid.innerHTML = "";
+  function updateBallCell(num, animate = false) {
+    const entry = entries[String(num)];
+    let record = ballCells.get(num);
 
-    for (let num = 1; num <= TOTAL_NUMBERS; num++) {
-      const entry = entries[String(num)];
+    if (!record) {
       const cell = document.createElement("div");
       cell.className = "ball-cell";
 
       const btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = String(num);
-
-      if (animate) {
-        btn.style.animationDelay = `${(num - 1) * 12}ms`;
-      } else {
-        btn.style.animation = "none";
-      }
+      btn.dataset.ballNumber = String(num);
+      btn.addEventListener("click", () => openClaimModal(num));
 
       const caption = document.createElement("span");
       caption.className = "ball-caption";
 
-      if (entry) {
-        btn.className = "ball-btn ball-btn--taken";
-        btn.disabled = true;
-        btn.setAttribute(
-          "aria-label",
-          `Number ${num}, taken by ${entry.firstName}`
-        );
-        caption.textContent = entry.firstName;
-      } else {
-        btn.className = "ball-btn lotto-ball-picked";
-        btn.setAttribute("aria-label", `Pick number ${num}`);
-        btn.addEventListener("click", () => openClaimModal(num));
-        caption.classList.add("ball-caption--empty");
-        caption.textContent = "free";
-        caption.setAttribute("aria-hidden", "true");
-      }
-
       cell.appendChild(btn);
       cell.appendChild(caption);
       ballGrid.appendChild(cell);
+
+      record = { cell, btn, caption, stateKey: null };
+      ballCells.set(num, record);
+    }
+
+    const { btn, caption } = record;
+    if (animate) {
+      btn.style.animation = "";
+      btn.style.animationDelay = `${(num - 1) * 12}ms`;
+    } else if (record.stateKey === null) {
+      btn.style.animation = "none";
+    }
+
+    const nextStateKey = entry ? `taken:${entry.firstName}` : "free";
+    if (record.stateKey === nextStateKey && !animate) {
+      return;
+    }
+    record.stateKey = nextStateKey;
+
+    if (entry) {
+      btn.className = "ball-btn ball-btn--taken";
+      btn.disabled = true;
+      btn.setAttribute(
+        "aria-label",
+        `Number ${num}, taken by ${entry.firstName}`
+      );
+      caption.className = "ball-caption";
+      caption.removeAttribute("aria-hidden");
+      caption.textContent = entry.firstName;
+    } else {
+      btn.className = "ball-btn lotto-ball-picked";
+      btn.disabled = false;
+      btn.setAttribute("aria-label", `Pick number ${num}`);
+      caption.className = "ball-caption ball-caption--empty";
+      caption.textContent = "free";
+      caption.setAttribute("aria-hidden", "true");
+    }
+  }
+
+  function renderBoard(animate = false) {
+    if (animate) {
+      ballGrid.innerHTML = "";
+      ballCells.clear();
+    }
+
+    for (let num = 1; num <= TOTAL_NUMBERS; num++) {
+      updateBallCell(num, animate);
     }
 
     updateProgress();
@@ -283,12 +460,25 @@
       }
 
       if (res.ok) {
+        hasRemoteBackend = true;
+        startLiveSync();
         const data = await res.json();
         firstName = data.firstName || firstName;
         claimedAt = data.claimedAt || claimedAt;
       } else if (res.status === 400) {
         const err = await res.json().catch(() => ({}));
         showToast(err.error || "Please check your details and try again.");
+        setSubmitting(false);
+        return;
+      } else if (res.status === 404 || res.status === 503) {
+        // Static mode or unconfigured store fallback
+        if (hasRemoteBackend) {
+          showToast("Could not lock in your number right now. Please try again.");
+          setSubmitting(false);
+          return;
+        }
+      } else if (res.status >= 500) {
+        showToast("Could not lock in your number right now. Please try again.");
         setSubmitting(false);
         return;
       }
@@ -329,13 +519,32 @@
 
   async function resetBoard() {
     confirmRefreshBtn.disabled = true;
+    let nextResetAt = new Date().toISOString();
     try {
-      await fetch("/api/reset", { method: "POST" });
+      const res = await fetch("/api/reset", { method: "POST" });
+      if (res.status >= 500 && res.status !== 503) {
+        confirmRefreshBtn.disabled = false;
+        showToast("Could not refresh board right now. Please try again.");
+        return;
+      }
+      if (hasRemoteBackend && res.status === 503) {
+        confirmRefreshBtn.disabled = false;
+        showToast("Could not refresh board right now. Please try again.");
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.resetAt) {
+          nextResetAt = data.resetAt;
+        }
+      }
     } catch {
       // Static mode fallback
     }
 
     entries = {};
+    lastResetAt = nextResetAt;
+    saveLocalResetAt(lastResetAt);
     try {
       localStorage.removeItem(STORAGE_KEY);
     } catch {
@@ -368,6 +577,108 @@
     }
   });
 
+  function isInteractiveTarget(target) {
+    return Boolean(
+      target &&
+        typeof target.closest === "function" &&
+        target.closest(
+          "button, a, input, textarea, select, label, [role='dialog']"
+        )
+    );
+  }
+
+  let lastTouchStart = null;
+  let lastTap = null;
+  let lastThemeCycleAt = 0;
+
+  document.addEventListener(
+    "touchstart",
+    (event) => {
+      if (event.touches.length !== 1) {
+        lastTouchStart = null;
+        return;
+      }
+      const t = event.touches[0];
+      lastTouchStart = { x: t.clientX, y: t.clientY };
+    },
+    { passive: true }
+  );
+
+  document.addEventListener(
+    "touchend",
+    (event) => {
+      if (event.changedTouches.length !== 1 || !lastTouchStart) return;
+      if (isInteractiveTarget(event.target)) {
+        lastTap = null;
+        return;
+      }
+      const t = event.changedTouches[0];
+      const moved = Math.hypot(
+        t.clientX - lastTouchStart.x,
+        t.clientY - lastTouchStart.y
+      );
+      lastTouchStart = null;
+      if (moved > 15) {
+        lastTap = null;
+        return;
+      }
+
+      const now = Date.now();
+      if (lastTap && now - lastTap.time <= 320) {
+        const dist = Math.hypot(t.clientX - lastTap.x, t.clientY - lastTap.y);
+        if (dist <= 48) {
+          lastTap = null;
+          lastThemeCycleAt = now;
+          cycleTheme();
+          return;
+        }
+      }
+      lastTap = { time: now, x: t.clientX, y: t.clientY };
+    },
+    { passive: true }
+  );
+
+  document.addEventListener("dblclick", (event) => {
+    if (isInteractiveTarget(event.target)) return;
+    const now = Date.now();
+    if (now - lastThemeCycleAt <= 350) return;
+    lastThemeCycleAt = now;
+    cycleTheme();
+  });
+
+  ballGrid.addEventListener("keydown", (event) => {
+    const key = event.key;
+    if (
+      key !== "ArrowLeft" &&
+      key !== "ArrowRight" &&
+      key !== "ArrowUp" &&
+      key !== "ArrowDown"
+    ) {
+      return;
+    }
+    const target = event.target;
+    const currentNum = Number(target?.dataset?.ballNumber);
+    if (!Number.isInteger(currentNum)) return;
+
+    const cols = window.innerWidth >= 640 ? 9 : 5;
+    let step = 0;
+    if (key === "ArrowRight") step = 1;
+    else if (key === "ArrowLeft") step = -1;
+    else if (key === "ArrowDown") step = cols;
+    else if (key === "ArrowUp") step = -cols;
+
+    let nextNum = currentNum + step;
+    while (nextNum >= 1 && nextNum <= TOTAL_NUMBERS) {
+      const nextBtn = ballCells.get(nextNum)?.btn;
+      if (nextBtn && !nextBtn.disabled) {
+        event.preventDefault();
+        nextBtn.focus();
+        return;
+      }
+      nextNum += step;
+    }
+  });
+
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) {
       entries = loadLocalEntries();
@@ -375,13 +686,24 @@
     }
   });
 
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && hasRemoteBackend) {
+      syncFromServer(false);
+    }
+  });
+
   window.addEventListener("storage", (event) => {
     if (event.key === STORAGE_KEY) {
       entries = loadLocalEntries();
       renderBoard(false);
+    } else if (event.key === RESET_AT_KEY) {
+      lastResetAt = loadLocalResetAt();
+    } else if (event.key === THEME_STORAGE_KEY) {
+      applyTheme(loadTheme());
     }
   });
 
+  applyTheme(currentTheme);
   renderBoard(true);
   syncFromServer(false);
 })();

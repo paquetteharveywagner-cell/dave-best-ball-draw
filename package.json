@@ -1,0 +1,8 @@
+{
+  "name": "dave-best-ball-draw",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@netlify/blobs": "^11.1.12"
+  }
+}
